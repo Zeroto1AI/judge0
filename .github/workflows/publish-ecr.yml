@@ -10,6 +10,12 @@ on:
       - Gemfile.lock
   workflow_dispatch:
     inputs:
+      target:
+        description: Which ECR repository to publish to (dev account judge0-dev, or prod account judge0-prod)
+        required: true
+        default: dev
+        type: choice
+        options: [dev, prod]
       image_tag:
         description: Immutable ECR image tag (update the IAC image_tag before deploying it)
         required: true
@@ -20,7 +26,7 @@ permissions:
   id-token: write
 
 concurrency:
-  group: publish-ecr-${{ inputs.image_tag || '1.13.1-z21.3' }}
+  group: publish-ecr-${{ inputs.target || 'dev' }}-${{ inputs.image_tag || '1.13.1-z21.3' }}
   cancel-in-progress: false
 
 jobs:
@@ -28,14 +34,27 @@ jobs:
     if: ${{ github.ref == 'refs/heads/dev' }}
     name: Build and publish
     runs-on: ubuntu-latest
+    env:
+      # Pushes publish to dev; a manual run can target prod. Both build from dev.
+      TARGET: ${{ inputs.target || 'dev' }}
+      IMAGE_TAG: ${{ inputs.image_tag || '1.13.1-z21.3' }}
     steps:
       - name: Check out source
         uses: actions/checkout@v4
 
+      - name: Check the target's publishing role is configured
+        env:
+          PROD_ROLE: ${{ vars.AWS_PROD_ECR_ROLE_ARN }}
+        run: |
+          if [ "$TARGET" = prod ] && [ -z "$PROD_ROLE" ]; then
+            echo "::error::Set the AWS_PROD_ECR_ROLE_ARN repository variable to publish to prod."
+            exit 1
+          fi
+
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
-          role-to-assume: ${{ vars.AWS_DEV_ECR_ROLE_ARN }}
+          role-to-assume: ${{ env.TARGET == 'prod' && vars.AWS_PROD_ECR_ROLE_ARN || vars.AWS_DEV_ECR_ROLE_ARN }}
           aws-region: ap-south-1
 
       - name: Log in to Amazon ECR
@@ -52,4 +71,4 @@ jobs:
           target: production
           platforms: linux/amd64
           push: true
-          tags: ${{ steps.ecr.outputs.registry }}/judge0-dev:${{ inputs.image_tag || '1.13.1-z21.3' }}
+          tags: ${{ steps.ecr.outputs.registry }}/judge0-${{ env.TARGET }}:${{ env.IMAGE_TAG }}
